@@ -19,15 +19,18 @@ from django.urls import path, include
 from drf_spectacular.views import SpectacularAPIView, SpectacularSwaggerView, SpectacularRedocView
 
 
+api_v1 = [
+    path("", include('accounts.urls')),
+    path("", include('academics.urls')),
+]
+
 urlpatterns = [
     path('admin/', admin.site.urls),
-    
+
     path("api/schema/", SpectacularAPIView.as_view(), name="schema"),
     path("api/docs/", SpectacularSwaggerView.as_view(url_name="schema"), name="swagger-ui"),
     path("api/redoc/", SpectacularRedocView.as_view(url_name="schema"), name="redoc"),
-    
-    path("accounts/", include('accounts.urls')),
-    path("academics/", include('academics.urls')),
-    
-    
+
+    # Bump to v2 alongside v1 only when a breaking change ships; clients keep working meanwhile.
+    path("api/v1/", include(api_v1)),
 ]
