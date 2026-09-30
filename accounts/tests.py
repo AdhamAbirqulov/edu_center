@@ -37,5 +37,25 @@ class AuthFlowTests(APITestCase):
         r = self.client.post("/api/v1/auth/refresh/", {"refresh": refresh})
         self.assertEqual(r.status_code, status.HTTP_401_UNAUTHORIZED)
 
+    def test_refresh_rotates_and_old_refresh_token_stops_working(self):
+        old_refresh = self.login().data["tokens"]["refresh"]
+
+        r = self.client.post("/api/v1/auth/refresh/", {"refresh": old_refresh})
+        self.assertEqual(r.status_code, status.HTTP_200_OK)
+        self.assertIn("refresh", r.data)
+        self.assertNotEqual(r.data["refresh"], old_refresh)
+
+        r = self.client.post("/api/v1/auth/refresh/", {"refresh": old_refresh})
+        self.assertEqual(r.status_code, status.HTTP_401_UNAUTHORIZED)
+
+    def test_logout_blacklists_refresh_token(self):
+        refresh = self.login().data["tokens"]["refresh"]
+
+        r = self.client.post("/api/v1/auth/logout/", {"refresh": refresh})
+        self.assertEqual(r.status_code, status.HTTP_200_OK)
+
+        r = self.client.post("/api/v1/auth/refresh/", {"refresh": refresh})
+        self.assertEqual(r.status_code, status.HTTP_401_UNAUTHORIZED)
+
     def test_old_unversioned_urls_are_gone(self):
         self.assertEqual(self.client.post("/accounts/login/").status_code, status.HTTP_404_NOT_FOUND)

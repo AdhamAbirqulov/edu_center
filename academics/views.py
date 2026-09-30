@@ -70,6 +70,8 @@ class GroupQuerysetMixin:
             StudyGroup.objects.visible_to(self.request.user)
             .select_related("subject", "teacher")
             .with_student_count()
+            # Explicit: Meta.ordering is dropped for aggregated (GROUP BY) queries, and pages need a stable order.
+            .order_by("subject__name", "name", "id")
         )
 
     def get_serializer_class(self):
@@ -204,16 +206,18 @@ class AttendanceFilterSerializer(serializers.Serializer):
 
 
 @extend_schema(tags=["Attendance"])
-class GroupAttendanceView(APIView):
+class GroupAttendanceView(generics.GenericAPIView):
     """
     GET: admin and the group's teacher see everyone; a student sees only their own records.
     PUT: admin or the group's teacher marks attendance for one date (re-sending overwrites).
     """
 
+    serializer_class = AttendanceSerializer
+
     @extend_schema(
         parameters=[AttendanceFilterSerializer],
         responses={200: AttendanceSerializer(many=True)},
-        summary="List attendance for a group",
+        summary="List attendance for a group (paginated)",
     )
     def get(self, request, group_id):
         group = get_visible_group(request.user, group_id)
@@ -235,7 +239,9 @@ class GroupAttendanceView(APIView):
         if "date_to" in f:
             qs = qs.filter(date__lte=f["date_to"])
 
-        return Response(AttendanceSerializer(qs, many=True).data)
+        # History grows every lesson, so this list is paginated like the generic list views.
+        page = self.paginate_queryset(qs)
+        return self.get_paginated_response(AttendanceSerializer(page, many=True).data)
 
     @extend_schema(
         request=MarkAttendanceSerializer,

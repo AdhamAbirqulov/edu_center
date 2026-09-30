@@ -66,7 +66,7 @@ class SubjectTests(AcademicsTestBase):
         self.assertFalse(self.english.is_active)
 
         self.as_user(self.student)
-        names = [s["name"] for s in self.client.get(reverse("subject-list")).data]
+        names = [s["name"] for s in self.client.get(reverse("subject-list")).data["results"]]
         self.assertEqual(names, ["Math"])
 
     def test_anonymous_is_rejected(self):
@@ -113,8 +113,8 @@ class GroupTests(AcademicsTestBase):
     def test_teacher_sees_only_own_groups(self):
         self.as_user(self.teacher)
         r = self.client.get(reverse("group-list"))
-        self.assertEqual([g["id"] for g in r.data], [self.group.id])
-        self.assertEqual(r.data[0]["student_count"], 2)
+        self.assertEqual([g["id"] for g in r.data["results"]], [self.group.id])
+        self.assertEqual(r.data["results"][0]["student_count"], 2)
 
     def test_teacher_gets_404_for_other_teachers_group(self):
         self.as_user(self.teacher)
@@ -124,7 +124,7 @@ class GroupTests(AcademicsTestBase):
     def test_student_sees_all_their_groups_with_full_counts(self):
         self.as_user(self.student)
         r = self.client.get(reverse("group-list"))
-        counts = {g["id"]: g["student_count"] for g in r.data}
+        counts = {g["id"]: g["student_count"] for g in r.data["results"]}
         self.assertEqual(counts, {self.group.id: 2, self.other_group.id: 1})
 
     def test_teacher_cannot_edit_group(self):
@@ -135,7 +135,7 @@ class GroupTests(AcademicsTestBase):
     def test_admin_filters_by_subject(self):
         self.as_user(self.admin)
         r = self.client.get(reverse("group-list"), {"subject": self.english.id})
-        self.assertEqual([g["id"] for g in r.data], [self.other_group.id])
+        self.assertEqual([g["id"] for g in r.data["results"]], [self.other_group.id])
 
 
 class MembershipTests(AcademicsTestBase):
@@ -307,7 +307,7 @@ class AttendanceTests(AcademicsTestBase):
             Attendance.objects.create(group=self.group, student=s, date=today, status="present")
         self.as_user(self.student)
         r = self.client.get(self.attendance_url(self.group))
-        self.assertEqual([a["student"]["id"] for a in r.data], [self.student.id])
+        self.assertEqual([a["student"]["id"] for a in r.data["results"]], [self.student.id])
 
     def test_teacher_filters_by_date(self):
         today = timezone.localdate()
@@ -317,6 +317,6 @@ class AttendanceTests(AcademicsTestBase):
         )
         self.as_user(self.teacher)
         r = self.client.get(self.attendance_url(self.group), {"date": str(today)})
-        self.assertEqual(len(r.data), 1)
+        self.assertEqual(r.data["count"], 1)
         r = self.client.get(self.attendance_url(self.group), {"date": "not-a-date"})
         self.assertEqual(r.status_code, status.HTTP_400_BAD_REQUEST)
