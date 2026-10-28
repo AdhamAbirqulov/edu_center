@@ -24,3 +24,10 @@ db.sqlite3-journal
 .idea/
 .DS_Store
 Thumbs.db
+
+# Node / frontend
+node_modules/
+frontend/dist/
+
+# Mobile app is kept in its own project
+/mobile/

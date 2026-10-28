@@ -1,6 +1,19 @@
 from django.contrib.auth import authenticate
+from django.contrib.auth.password_validation import validate_password
+from django.core.exceptions import ValidationError as DjangoValidationError
+from django.db import transaction
 from rest_framework import serializers
 from .models import User
+from .tokens import revoke_user_tokens
+
+
+def run_password_validators(password, user, field=None):
+    """Apply settings.AUTH_PASSWORD_VALIDATORS and surface failures as DRF errors."""
+    try:
+        validate_password(password, user)
+    except DjangoValidationError as e:
+        messages = list(e.messages)
+        raise serializers.ValidationError({field: messages} if field else messages)
 
 
 class UserSerializer(serializers.ModelSerializer):
@@ -41,7 +54,13 @@ class CreateUserSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError("A user with this phone number already exists.")
         
         return value
-    
+
+    def validate(self, attrs):
+        # An unsaved user lets the similarity validator compare against phone and name.
+        candidate = User(phone_number=attrs.get("phone_number"), full_name=attrs.get("full_name"))
+        run_password_validators(attrs["password"], candidate, field="password")
+        return attrs
+
     def create(self, validated_data):
         password = validated_data.pop("password")
         request = self.context["request"]
@@ -66,6 +85,16 @@ class UpdateUserSerializer(serializers.ModelSerializer):
         if value == User.Role.ADMIN and not (self.instance and self.instance.is_admin):
             raise serializers.ValidationError("Cannot promote a user to admin through this endpoint.")
         return value
+
+    def validate(self, attrs):
+        # Stops an admin locking themselves (or another admin) out through the API.
+        if self.instance and self.instance.is_admin:
+            for field in ("role", "is_active"):
+                if field in attrs and attrs[field] != getattr(self.instance, field):
+                    raise serializers.ValidationError(
+                        {field: "An admin's role and status can only be changed in the Django admin panel."}
+                    )
+        return attrs
 
 class LoginSerializer(serializers.Serializer):
     phone_number = serializers.CharField()
@@ -98,10 +127,17 @@ class ChangePasswordSerializer(serializers.Serializer):
     """Admin resets another user's password. Never used for self-service."""
 
     new_password = serializers.CharField(write_only = True, min_length=8)
-    
+
+    def validate_new_password(self, value):
+        run_password_validators(value, self.context["target_user"])
+        return value
+
+    @transaction.atomic
     def save(self, **kwargs):
         user = self.context["target_user"]
         user.set_password(self.validated_data["new_password"])
         user.save(update_fields=["password"])
+        # Whoever had the old password must not stay logged in.
+        revoke_user_tokens(user)
         return user
         

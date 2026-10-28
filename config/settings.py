@@ -109,6 +109,11 @@ REST_FRAMEWORK = {
     "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
     "DEFAULT_PAGINATION_CLASS": "core.pagination.StandardPagination",
     "EXCEPTION_HANDLER": "core.exceptions.api_exception_handler",
+    # Per client IP. Counters live in the cache: the default in-process cache is fine for
+    # one server process; with several workers, point CACHES at Redis so they share counts.
+    "DEFAULT_THROTTLE_RATES": {
+        "login": "10/min",
+    },
 }
 
 SIMPLE_JWT = {
@@ -141,6 +146,8 @@ SPECTACULAR_SETTINGS = {
 AUTH_PASSWORD_VALIDATORS = [
     {
         'NAME': 'django.contrib.auth.password_validation.UserAttributeSimilarityValidator',
+        # The defaults (username, email, first/last name) don't exist on our User model.
+        'OPTIONS': {'user_attributes': ('phone_number', 'full_name')},
     },
     {
         'NAME': 'django.contrib.auth.password_validation.MinimumLengthValidator',

@@ -87,6 +87,41 @@ class StudyGroup(models.Model):
         return f"{self.name} ({self.subject})"
 
 
+class GroupSchedule(models.Model):
+    """A recurring weekly lesson time for a study group."""
+
+    class Weekday(models.IntegerChoices):
+        MONDAY = 0, "Monday"
+        TUESDAY = 1, "Tuesday"
+        WEDNESDAY = 2, "Wednesday"
+        THURSDAY = 3, "Thursday"
+        FRIDAY = 4, "Friday"
+        SATURDAY = 5, "Saturday"
+        SUNDAY = 6, "Sunday"
+
+    group = models.ForeignKey(StudyGroup, on_delete=models.CASCADE, related_name="schedules")
+    weekday = models.PositiveSmallIntegerField(choices=Weekday.choices)
+    start_time = models.TimeField()
+    end_time = models.TimeField()
+
+    class Meta:
+        db_table = "group_schedules"
+        ordering = ["weekday", "start_time"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["group", "weekday", "start_time"],
+                name="unique_group_schedule_start",
+            ),
+            models.CheckConstraint(
+                condition=Q(end_time__gt=models.F("start_time")),
+                name="group_schedule_end_after_start",
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.group}: {self.get_weekday_display()} {self.start_time}-{self.end_time}"
+
+
 class GroupMembership(models.Model):
     """A student's stay in a group. Rows are closed with left_at, never deleted, to keep attendance history valid."""
 

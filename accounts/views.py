@@ -1,28 +1,15 @@
-from django.shortcuts import render
-
-# Create your views here.
 from rest_framework import generics, status
 from rest_framework.views import APIView
 from rest_framework.response import Response
-from rest_framework_simplejwt.tokens import RefreshToken
+from rest_framework.exceptions import PermissionDenied
+from rest_framework.throttling import ScopedRateThrottle
 from django.shortcuts import get_object_or_404
 from drf_spectacular.utils import extend_schema, extend_schema_view, OpenApiResponse
 
 from .models import User
-from .permissions import IsAdmin, IsStudent, IsTeacher
+from .permissions import IsAdmin
 from .serializers import UserSerializer, CreateUserSerializer, UpdateUserSerializer, ChangePasswordSerializer, LoginSerializer
-
-
-def tokens_for_user(user):
-    refresh = RefreshToken.for_user(user)
-    refresh["role"] = user.role
-    refresh["full_name"] = user.full_name
-    
-    return {
-        "refresh": str(refresh),
-        "access": str(refresh.access_token),
-    }
-    
+from .tokens import tokens_for_user
 
 
 
@@ -30,7 +17,10 @@ class LoginView(APIView):
     """Anyone can attempt login — no permission_classes restriction here."""
     
     permission_classes = []
-    
+    # Limits password guessing: see "login" in DEFAULT_THROTTLE_RATES.
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "login"
+
     @extend_schema(
         request=LoginSerializer,
         responses={200: OpenApiResponse(description="Returns user info and JWT token")},
@@ -116,12 +106,14 @@ class UserDetailView(generics.RetrieveUpdateDestroyAPIView):
 
     def destroy(self, request, *args, **kwargs):
         user = self.get_object()
+        if user.is_admin:
+            raise PermissionDenied("Admin accounts can only be deactivated in the Django admin panel.")
         user.is_active = False
         user.save(update_fields = ["is_active"])
         return Response(status=status.HTTP_204_NO_CONTENT)
     
 class ChangeUserPasswordView(APIView):
-    """Admin resets another user's password. No self-service path exists."""
+    """Admin resets a user's password and logs them out everywhere. No self-service path exists."""
     
     permission_classes = [IsAdmin]
 
@@ -132,7 +124,10 @@ class ChangeUserPasswordView(APIView):
     )
     def post(self, request, user_id):
         target_user = get_object_or_404(User, id=user_id)
-        
+        # Resetting another admin's password would be an account takeover.
+        if target_user.is_admin and target_user != request.user:
+            raise PermissionDenied("You cannot reset another admin's password.")
+
         serializer = ChangePasswordSerializer(
             data = request.data, 
             context = {"target_user": target_user},

@@ -4,7 +4,7 @@ from django.utils import timezone
 from rest_framework import serializers
 
 from accounts.models import User
-from .models import Attendance, GroupMembership, StudyGroup, Subject
+from .models import Attendance, GroupMembership, GroupSchedule, StudyGroup, Subject
 
 
 class UserBriefSerializer(serializers.ModelSerializer):
@@ -37,16 +37,31 @@ class SubjectBriefSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
 
+class GroupScheduleSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = GroupSchedule
+        fields = ["id", "weekday", "start_time", "end_time"]
+        read_only_fields = ["id"]
+
+    def validate(self, attrs):
+        start = attrs.get("start_time", getattr(self.instance, "start_time", None))
+        end = attrs.get("end_time", getattr(self.instance, "end_time", None))
+        if start is not None and end is not None and end <= start:
+            raise serializers.ValidationError("End time must be later than start time.")
+        return attrs
+
+
 class StudyGroupSerializer(serializers.ModelSerializer):
     """Read shape for groups. Expects querysets annotated with_student_count()."""
 
     subject = SubjectBriefSerializer(read_only=True)
     teacher = UserBriefSerializer(read_only=True)
     student_count = serializers.IntegerField(read_only=True)
+    schedules = GroupScheduleSerializer(many=True, read_only=True)
 
     class Meta:
         model = StudyGroup
-        fields = ["id", "name", "subject", "teacher", "student_count", "is_active", "created_at"]
+        fields = ["id", "name", "subject", "teacher", "student_count", "is_active", "created_at", "schedules"]
         read_only_fields = fields
 
 
@@ -57,10 +72,17 @@ class StudyGroupWriteSerializer(serializers.ModelSerializer):
         allow_null=True,
         required=False,
     )
+    schedules = GroupScheduleSerializer(many=True, required=False)
+    student_ids = serializers.ListField(
+        child=serializers.IntegerField(min_value=1),
+        required=False,
+        write_only=True,
+        max_length=200,
+    )
 
     class Meta:
         model = StudyGroup
-        fields = ["name", "subject", "teacher", "is_active"]
+        fields = ["name", "subject", "teacher", "is_active", "schedules", "student_ids"]
 
     def validate_subject(self, subject):
         changing = self.instance is None or self.instance.subject_id != subject.id
@@ -73,6 +95,27 @@ class StudyGroupWriteSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError("This teacher's account is deactivated.")
         return teacher
 
+    def validate_student_ids(self, ids):
+        if len(ids) != len(set(ids)):
+            raise serializers.ValidationError("Student ids must be unique.")
+        students = {student.id: student for student in User.objects.filter(id__in=ids)}
+        errors = []
+        current_ids = set()
+        if self.instance:
+            current_ids = set(
+                GroupMembership.objects.filter(group=self.instance, left_at__isnull=True)
+                .values_list("student_id", flat=True)
+            )
+        for student_id in ids:
+            student = students.get(student_id)
+            if student is None or not student.is_student:
+                errors.append(f"User {student_id} is not a student.")
+            elif not student.is_active and student_id not in current_ids:
+                errors.append(f"Student {student_id} is deactivated.")
+        if errors:
+            raise serializers.ValidationError(errors)
+        return ids
+
     def validate(self, attrs):
         name = attrs.get("name", getattr(self.instance, "name", None))
         subject = attrs.get("subject", getattr(self.instance, "subject", None))
@@ -83,10 +126,48 @@ class StudyGroupWriteSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError({"name": "This subject already has a group with this name."})
         if "name" in attrs:
             attrs["name"] = attrs["name"].strip()
+        schedules = attrs.get("schedules")
+        if schedules is not None:
+            starts = [(schedule["weekday"], schedule["start_time"]) for schedule in schedules]
+            if len(starts) != len(set(starts)):
+                raise serializers.ValidationError({"schedules": "A group cannot have two sessions starting at the same time on the same day."})
         return attrs
 
+    @transaction.atomic
     def create(self, validated_data):
-        return StudyGroup.objects.create(created_by=self.context["request"].user, **validated_data)
+        schedules = validated_data.pop("schedules", [])
+        student_ids = validated_data.pop("student_ids", [])
+        group = StudyGroup.objects.create(created_by=self.context["request"].user, **validated_data)
+        GroupSchedule.objects.bulk_create(GroupSchedule(group=group, **schedule) for schedule in schedules)
+        GroupMembership.objects.bulk_create(
+            GroupMembership(group=group, student_id=student_id, joined_at=timezone.localdate())
+            for student_id in student_ids
+        )
+        return group
+
+    @transaction.atomic
+    def update(self, instance, validated_data):
+        schedules = validated_data.pop("schedules", None)
+        student_ids = validated_data.pop("student_ids", None)
+        instance = super().update(instance, validated_data)
+        if schedules is not None:
+            instance.schedules.all().delete()
+            GroupSchedule.objects.bulk_create(GroupSchedule(group=instance, **schedule) for schedule in schedules)
+        if student_ids is not None:
+            today = timezone.localdate()
+            current_ids = set(
+                instance.memberships.filter(left_at__isnull=True).values_list("student_id", flat=True)
+            )
+            selected_ids = set(student_ids)
+            removed_ids = current_ids - selected_ids
+            added_ids = selected_ids - current_ids
+            if removed_ids:
+                instance.memberships.filter(student_id__in=removed_ids, left_at__isnull=True).update(left_at=today)
+            GroupMembership.objects.bulk_create(
+                GroupMembership(group=instance, student_id=student_id, joined_at=today)
+                for student_id in added_ids
+            )
+        return instance
 
 
 class MembershipSerializer(serializers.ModelSerializer):
@@ -147,6 +228,36 @@ class AttendanceSerializer(serializers.ModelSerializer):
         model = Attendance
         fields = ["id", "date", "student", "status", "note", "marked_by", "updated_at"]
         read_only_fields = fields
+
+
+class StudentHomeAttendanceSerializer(serializers.ModelSerializer):
+    group = serializers.CharField(source="group.name", read_only=True)
+
+    class Meta:
+        model = Attendance
+        fields = ["id", "group", "date", "status"]
+        read_only_fields = fields
+
+
+class StudentHomeScheduleSerializer(serializers.ModelSerializer):
+    group = serializers.CharField(source="group.name", read_only=True)
+    subject = serializers.CharField(source="group.subject.name", read_only=True)
+    teacher = UserBriefSerializer(source="group.teacher", read_only=True)
+
+    class Meta:
+        model = GroupSchedule
+        fields = ["id", "group", "subject", "teacher", "weekday", "start_time", "end_time"]
+        read_only_fields = fields
+
+
+class StudentHomeSerializer(serializers.Serializer):
+    """Stable, read-only data contract for student home screens."""
+
+    student = UserBriefSerializer()
+    groups = StudyGroupSerializer(many=True)
+    attendance_summary = serializers.DictField(child=serializers.IntegerField())
+    recent_attendance = StudentHomeAttendanceSerializer(many=True)
+    today_classes = StudentHomeScheduleSerializer(many=True)
 
 
 class AttendanceEntrySerializer(serializers.Serializer):

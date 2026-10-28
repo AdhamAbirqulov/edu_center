@@ -1,3 +1,4 @@
+from django.db.models import Count, Q
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from drf_spectacular.utils import OpenApiParameter, extend_schema, extend_schema_view
@@ -6,8 +7,8 @@ from rest_framework.exceptions import PermissionDenied
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from accounts.permissions import IsAdmin, IsAdminOrReadOnly
-from .models import Attendance, GroupMembership, StudyGroup, Subject
+from accounts.permissions import IsAdmin, IsAdminOrReadOnly, IsStudent
+from .models import Attendance, GroupMembership, GroupSchedule, StudyGroup, Subject
 from .serializers import (
     AddStudentsSerializer,
     AttendanceSerializer,
@@ -15,6 +16,7 @@ from .serializers import (
     MembershipSerializer,
     StudyGroupSerializer,
     StudyGroupWriteSerializer,
+    StudentHomeSerializer,
     SubjectSerializer,
 )
 
@@ -26,6 +28,62 @@ def get_visible_group(user, group_id):
 
 def can_manage_group(user, group):
     return user.is_admin or (user.is_teacher and group.teacher_id == user.id)
+
+
+@extend_schema(tags=["Student Home"])
+class StudentHomeView(APIView):
+    """Summary for the authenticated student; clients style it independently."""
+
+    permission_classes = [IsStudent]
+
+    @extend_schema(
+        responses={200: StudentHomeSerializer},
+        summary="Get the current student's home summary",
+        description=(
+            "Returns active groups the student currently belongs to, attendance counts "
+            "for those groups, the five most recent attendance records, and today's "
+            "scheduled sessions."
+        ),
+    )
+    def get(self, request):
+        student = request.user
+        group_ids = GroupMembership.objects.filter(
+            student=student, left_at__isnull=True, group__is_active=True
+        ).values_list("group_id", flat=True)
+        groups = (
+            StudyGroup.objects.filter(id__in=group_ids)
+            .select_related("subject", "teacher")
+            .with_student_count()
+            .order_by("subject__name", "name", "id")
+        )
+        attendance = Attendance.objects.filter(student=student, group_id__in=group_ids)
+        counts = attendance.aggregate(
+            total=Count("id"),
+            present=Count("id", filter=Q(status=Attendance.Status.PRESENT)),
+            absent=Count("id", filter=Q(status=Attendance.Status.ABSENT)),
+            late=Count("id", filter=Q(status=Attendance.Status.LATE)),
+            excused=Count("id", filter=Q(status=Attendance.Status.EXCUSED)),
+        )
+        attended = counts["present"] + counts["late"]
+        counts["attendance_rate"] = round(attended * 100 / counts["total"]) if counts["total"] else 0
+        recent = attendance.select_related("group").order_by("-date", "-id")[:5]
+        today_classes = (
+            GroupSchedule.objects.filter(
+                group_id__in=group_ids,
+                weekday=timezone.localdate().weekday(),
+                group__is_active=True,
+            )
+            .select_related("group", "group__subject", "group__teacher")
+            .order_by("start_time", "group__name")
+        )
+        payload = {
+            "student": student,
+            "groups": groups,
+            "attendance_summary": counts,
+            "recent_attendance": recent,
+            "today_classes": today_classes,
+        }
+        return Response(StudentHomeSerializer(payload).data)
 
 
 # ---------- Subjects ----------

@@ -1,6 +1,6 @@
 from django.contrib import admin
 
-from .models import Attendance, GroupMembership, StudyGroup, Subject
+from .models import Attendance, GroupMembership, GroupSchedule, StudyGroup, Subject
 
 
 @admin.register(Subject)
@@ -16,6 +16,11 @@ class GroupMembershipInline(admin.TabularInline):
     autocomplete_fields = ["student"]
 
 
+class GroupScheduleInline(admin.TabularInline):
+    model = GroupSchedule
+    extra = 1
+
+
 @admin.register(StudyGroup)
 class StudyGroupAdmin(admin.ModelAdmin):
     list_display = ["name", "subject", "teacher", "is_active", "created_at"]
@@ -24,7 +29,7 @@ class StudyGroupAdmin(admin.ModelAdmin):
     list_select_related = ["subject", "teacher"]
     autocomplete_fields = ["teacher"]
     readonly_fields = ["created_by", "created_at", "updated_at"]
-    inlines = [GroupMembershipInline]
+    inlines = [GroupMembershipInline, GroupScheduleInline]
 
     def save_model(self, request, obj, form, change):
         if not change:
